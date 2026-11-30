@@ -121,7 +121,7 @@ def m_ml_blend(vals, keys, fkeys):
 
 def m_gbr_season(vals, keys, fkeys):
     out = _recursive(
-        lambda: GradientBoostingRegressor(n_estimators=80, max_depth=2, learning_rate=0.08,
+        lambda: GradientBoostingRegressor(n_estimators=40, max_depth=2, learning_rate=0.15,
                                           subsample=0.9, random_state=42),
         vals, keys, fkeys, seasonal=True)
     return out if out is not None else m_wma_trend(vals, keys, fkeys)
@@ -178,8 +178,11 @@ def confidence_label(n: int, rel_mae: Optional[float]) -> str:
 
 
 # --------------------------------------------------------------- public API
+HEAVY_MODELS = {"gbr_season"}   # mabagal (daan-daang puno x backtest); sa libreng Render ay umaabot ng minuto kung sa lahat ng series
+
+
 def forecast_series(keys: List[str], vals: List[float], horizon: int = 3,
-                    integer: bool = False) -> dict:
+                    integer: bool = False, allow_heavy: bool = True) -> dict:
     n = len(vals)
     if n == 0 or not keys:
         return {"method": "No data", "model": "none", "confidence": "None", "history_months": 0,
@@ -190,6 +193,8 @@ def forecast_series(keys: List[str], vals: List[float], horizon: int = 3,
     for name, (_, min_n) in MODELS.items():
         if n < min_n + MIN_BACKTEST_POINTS and name != "mean3":
             continue                      # kulang ang buwan para masubukan ang model
+        if name in HEAVY_MODELS and not allow_heavy:
+            continue
         errs = backtest(name, vals, keys)
         if errs:
             scores[name] = {"mae": float(np.mean(np.abs(errs))), "sd": float(np.std(errs, ddof=1)) if len(errs) > 1 else float(abs(errs[0]))}
