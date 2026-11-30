@@ -10,8 +10,12 @@ magaling kapag kaunti pa ang data: awtomatiko itong bumabalik sa simpleng baseli
 Mga candidate:
   mean3       - average ng huling 3 buwan (flat)
   wma_trend   - weighted moving average + damped trend (katumbas ng dating PHP formula)
-  ridge_ar    - Ridge regression sa lag1..lag3 + trend      (kailangan ng >= 8 buwan)
-  gbr_season  - GradientBoosting sa lags + buwan ng taon   (kailangan ng >= 24 buwan)
+  ridge_ar    - Ridge regression sa lag1..lag3 + trend            (training: >= 8 buwan)
+  ridge_season- Ridge regression sa lags + buwan ng taon (sin/cos)  (training: >= 12 buwan)
+  ml_blend    - average ng ridge model at wma_trend (matatag sa kaunting data)
+  gbr_season  - GradientBoosting sa lags + buwan ng taon           (training: >= 14 buwan)
+Ang \"minimum\" ay ang haba ng TRAINING data; kailangan pa ng MIN_BACKTEST_POINTS na buwan
+para masubukan ito, kaya hindi na kailangan ng 27 buwan bago magamit ang gradient boosting.
 """
 from __future__ import annotations
 
@@ -100,6 +104,21 @@ def m_ridge_ar(vals, keys, fkeys):
     return out if out is not None else m_wma_trend(vals, keys, fkeys)
 
 
+def m_ridge_season(vals, keys, fkeys):
+    out = _recursive(lambda: Ridge(alpha=5.0), vals, keys, fkeys, seasonal=True)
+    return out if out is not None else m_wma_trend(vals, keys, fkeys)
+
+
+def m_ml_blend(vals, keys, fkeys):
+    """Average ng Ridge (kasama ang seasonality kung may 12+ buwan) at WMA. Mas matatag kapag kaunti ang data."""
+    seasonal = len(vals) >= 12
+    r = _recursive(lambda: Ridge(alpha=5.0), vals, keys, fkeys, seasonal=seasonal)
+    w = m_wma_trend(vals, keys, fkeys)
+    if r is None:
+        return w
+    return [(a + b) / 2.0 for a, b in zip(r, w)]
+
+
 def m_gbr_season(vals, keys, fkeys):
     out = _recursive(
         lambda: GradientBoostingRegressor(n_estimators=80, max_depth=2, learning_rate=0.08,
@@ -108,17 +127,22 @@ def m_gbr_season(vals, keys, fkeys):
     return out if out is not None else m_wma_trend(vals, keys, fkeys)
 
 
-MODELS: Dict[str, Tuple[Callable, int]] = {      # name -> (fn, minimum na bilang ng buwan)
+MODELS: Dict[str, Tuple[Callable, int]] = {      # name -> (fn, minimum na haba ng TRAINING data)
     "mean3": (m_mean3, 1),
     "wma_trend": (m_wma_trend, 3),
     "ridge_ar": (m_ridge_ar, 8),
-    "gbr_season": (m_gbr_season, 24),
+    "ridge_season": (m_ridge_season, 12),
+    "ml_blend": (m_ml_blend, 8),
+    "gbr_season": (m_gbr_season, 14),
 }
+ML_MODELS = {"ridge_ar", "ridge_season", "ml_blend", "gbr_season"}   # tunay na machine learning
 
 LABELS = {
     "mean3": "Baseline: current monthly pace (too little history for a trend)",
     "wma_trend": "Weighted moving average with damped trend",
     "ridge_ar": "Machine learning: Ridge regression on recent months and trend",
+    "ridge_season": "Machine learning: Ridge regression with seasonality",
+    "ml_blend": "Machine learning: blend of Ridge regression and weighted moving average",
     "gbr_season": "Machine learning: Gradient boosting with seasonality",
 }
 
@@ -164,8 +188,8 @@ def forecast_series(keys: List[str], vals: List[float], horizon: int = 3,
     fkeys = next_months(keys[-1], horizon)
     scores: Dict[str, dict] = {}
     for name, (_, min_n) in MODELS.items():
-        if n < min_n:
-            continue
+        if n < min_n + MIN_BACKTEST_POINTS and name != "mean3":
+            continue                      # kulang ang buwan para masubukan ang model
         errs = backtest(name, vals, keys)
         if errs:
             scores[name] = {"mae": float(np.mean(np.abs(errs))), "sd": float(np.std(errs, ddof=1)) if len(errs) > 1 else float(abs(errs[0]))}
@@ -206,5 +230,7 @@ def forecast_series(keys: List[str], vals: List[float], horizon: int = 3,
         "history_months": n,
         "backtest_mae": None if mae is None else round(mae, 2),
         "backtest_mape_pct": None if rel is None else round(rel * 100, 1),
+        "is_ml": chosen in ML_MODELS,
+        "candidates": {k: round(v["mae"], 2) for k, v in scores.items()},   # backtest MAE ng bawat sinubukang model
         "points": points,
     }
