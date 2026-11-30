@@ -193,5 +193,7 @@ def forecast(req: ForecastRequest):
         if len(s.months) > MAX_MONTHS or not all(MONTH_RE.match(m) for m in s.months):
             raise HTTPException(status_code=422, detail=f"{s.key}: invalid months")
         vals = [max(0.0, float(v)) for v in s.values]
-        results[s.key] = forecast_series(s.months, vals, req.horizon, integer=s.integer)
+        # Gradient boosting (mabagal) para sa bookings at revenue lang; ang equipment series ay mabibilis na model
+        results[s.key] = forecast_series(s.months, vals, req.horizon, integer=s.integer,
+                                         allow_heavy=s.key in ("bookings", "revenue"))
     return {"engine": "ml_api", "version": "2.1", "horizon": req.horizon, "results": results}
